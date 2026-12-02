@@ -7,9 +7,26 @@ state=$(mktemp -d)
 log="$state/worker.log"
 port=$(uv run --locked python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
 pid=''
+wait_for_worker_group() {
+  local deadline=$((SECONDS + 5))
+  while kill -0 -- "-$pid" 2>/dev/null; do
+    if (( SECONDS >= deadline )); then
+      return 1
+    fi
+    sleep 0.1
+  done
+}
+
 cleanup() {
   if [[ -n "$pid" ]]; then
     kill -TERM -- "-$pid" 2>/dev/null || true
+    if ! wait_for_worker_group; then
+      kill -KILL -- "-$pid" 2>/dev/null || true
+      if ! wait_for_worker_group; then
+        printf 'Worker process group %s is still running. D1 state kept at %s.\n' "$pid" "$state" >&2
+        exit 1
+      fi
+    fi
     wait "$pid" 2>/dev/null || true
   fi
   rm -rf "$state"
