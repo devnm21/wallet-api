@@ -18,6 +18,7 @@
 - [ ] Put the schema below in migrations/0001_wallet.sql. Apply it to a temporary local D1 directory before writing routes. This checks that Wrangler can apply multi-statement trigger bodies through its migration loader. Query sqlite_schema and expect both triggers to exist. If loading fails, diagnose the migration path before proceeding.
 
 ~~~sh
+export WALLET_D1_STATE="$(mktemp -d)"
 uv run pywrangler d1 migrations apply DB --local --persist-to "$WALLET_D1_STATE"
 uv run pywrangler d1 execute DB --local --persist-to "$WALLET_D1_STATE" --json \
   --command "SELECT name FROM sqlite_schema WHERE type = 'trigger' ORDER BY name"
@@ -56,6 +57,10 @@ CREATE TABLE transfers (
     to_balance_after INTEGER,
     CHECK (from_account_id <> to_account_id)
 );
+
+CREATE INDEX deposits_by_account ON deposits (account_id);
+CREATE INDEX transfers_by_source ON transfers (from_account_id);
+CREATE INDEX transfers_by_recipient ON transfers (to_account_id);
 
 CREATE TRIGGER apply_deposit AFTER INSERT ON deposits
 BEGIN
@@ -154,27 +159,27 @@ def reject_constant(value):
     raise ValueError(f"Invalid JSON constant: {value}")
 ~~~
 
-- [ ] For deposits and transfers, use a D1 batch containing the operation insert and a receipt lookup in that order. Bind the key as SQL NULL until safe retries are implemented. Use the stored balance snapshot to build the 201 receipt. Keep the follow-up SELECT because SQLite INSERT RETURNING emits values from before AFTER triggers. The transfer response includes the sender's snapshot. [SQLite RETURNING](https://www.sqlite.org/lang_returning.html#limitations_and_caveats)
+- [ ] For deposits and transfers, use a D1 batch containing the operation insert and a receipt lookup in that order. Pyodide passes Python None to JavaScript as undefined, and D1 rejects undefined with D1_TYPE_ERROR. Bind an absent key as an empty string and let NULLIF store SQL NULL. Valid keys are never empty. Use the stored balance snapshot to build the 201 receipt. Keep the follow-up SELECT because SQLite INSERT RETURNING emits values from before AFTER triggers. The transfer response includes the sender's snapshot. [SQLite RETURNING](https://www.sqlite.org/lang_returning.html#limitations_and_caveats)
 
 ~~~sql
 INSERT INTO deposits (deposit_id, account_id, amount_minor, idempotency_key)
-VALUES (?, ?, ?, ?)
+VALUES (?, ?, ?, NULLIF(?, ''))
 ON CONFLICT(idempotency_key) DO NOTHING;
 
 SELECT d.deposit_id, d.account_id, d.amount_minor, d.balance_after, a.currency
 FROM deposits AS d JOIN accounts AS a ON a.account_id = d.account_id
-WHERE d.deposit_id = ?1 OR d.idempotency_key = ?2;
+WHERE d.deposit_id = ?1 OR d.idempotency_key = NULLIF(?2, '');
 ~~~
 
 ~~~sql
 INSERT INTO transfers (transfer_id, from_account_id, to_account_id, amount_minor, idempotency_key)
-VALUES (?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, NULLIF(?, ''))
 ON CONFLICT(idempotency_key) DO NOTHING;
 
 SELECT t.transfer_id, t.from_account_id, t.to_account_id, t.amount_minor,
        t.from_balance_after, a.currency
 FROM transfers AS t JOIN accounts AS a ON a.account_id = t.from_account_id
-WHERE t.transfer_id = ?1 OR t.idempotency_key = ?2;
+WHERE t.transfer_id = ?1 OR t.idempotency_key = NULLIF(?2, '');
 ~~~
 
 - [ ] Extract controlled storage codes with a bounded regex such as (?<![A-Za-z0-9_])wallet:([a-z_]+)\b and a strict whitelist. Map missing_account, missing_source, and missing_recipient to 404 account_not_found with error.details.field set to the respective request field. Map currency_mismatch, insufficient_funds, and balance_limit_exceeded to their 409 codes. If D1 reports a foreign-key violation first, check referenced IDs in one read and report the missing field in source-first order. Log unexpected failures and return 500 internal_error without sending raw database errors to clients.

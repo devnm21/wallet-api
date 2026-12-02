@@ -19,7 +19,7 @@ Amounts and balances use integer minor units. The maximum is 2^53−1 (9,007,199
 | `POST /transfers` | `from_account_id`, `to_account_id`, `amount_minor` | `201` with `transfer_id`, `currency`, and the resulting `from_balance_minor` |
 | `GET /accounts/{account_id}` | Empty | `200` with `account_id`, `currency`, and the current `balance_minor` |
 
-A client can read the recipient's balance through the account endpoint. An INR balance of `1025` is ₹10.25. A transfer can spend the sender's full balance.
+Transfer receipts omit the recipient's balance. Tests read it through the account endpoint. In this unauthenticated demo, an account ID works as a bearer capability for reading its balance, and a production service would authorize reads by owner. An INR balance of `1025` is ₹10.25. A transfer can spend the sender's full balance.
 
 Write requests require a JSON object with the listed fields. Reject duplicate JSON properties before validating the values. A malformed body, an unsuitable content type, a missing or invalid non-money field, or an unexpected field returns `400 invalid_request`. Missing or invalid `amount_minor` returns `400 invalid_amount`.
 
@@ -66,4 +66,4 @@ After local verification, provision the demo D1 database and deploy the Worker o
 
 ## Trade-offs
 
-This is an unauthenticated demo. A production deposit would come from a trusted payment-provider event. D1 uses one writer for this database, which keeps checks and writes in one transaction. Splitting accounts across databases would require explicit coordination for transfers spanning databases. An account history endpoint is a follow-up that can build on the recorded deposits and transfers.
+This is an unauthenticated demo. A production deposit would come from a trusted payment-provider event, with the provider's event ID in a unique column. Providers deliver events at least once, so that constraint keeps a redelivered event from crediting twice. D1 uses one writer for this database, which keeps checks and writes in one transaction. Splitting accounts across databases would require explicit coordination for transfers spanning databases. An account history endpoint is a follow-up that can build on the recorded deposits and transfers.

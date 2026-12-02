@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#142d29">
+  <title>Wallet API · Explore the flow</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; color: #eaf4e9; background: #f5f6f1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .intro { background: #142d29; padding: 26px max(24px, calc((100vw - 1200px)/2)) 48px; }
+    .top { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid #46605a; padding-bottom: 22px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 750; letter-spacing: .02em; }
+    .mark { width: 29px; height: 29px; display: grid; place-items: center; background: #cbef9a; color: #142d29; border-radius: 9px; font-weight: 900; }
+    .top a { color: #d4e3d5; font-size: 13px; text-decoration: none; }
+    .top a:hover { text-decoration: underline; }
+    .hero { display: grid; grid-template-columns: 1fr 1fr; gap: 65px; padding-top: 47px; align-items: start; }
+    h1 { font-size: clamp(38px, 5vw, 64px); line-height: 1.02; letter-spacing: -.055em; margin: 16px 0 20px; max-width: 580px; }
+    .lede { color: #bbcebe; font-size: 16px; line-height: 1.7; max-width: 490px; }
+    .facts { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 30px; font-size: 12px; color: #d8e9d8; }
+    .facts span::before { content: '●'; color: #c8ed9b; margin-right: 8px; font-size: 8px; vertical-align: 2px; }
+    .card { background: #f1f5e8; color: #17332b; border-radius: 16px; padding: 25px; box-shadow: 0 16px 50px #071b1750; }
+    .card-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .card h2 { font-size: 20px; letter-spacing: -.03em; margin: 0; }
+    .card p { font-size: 13px; line-height: 1.6; color: #4a6355; }
+    .steps { list-style: none; padding: 0; margin: 20px 0; border-top: 1px solid #d4dfce; }
+    .steps li { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid #d4dfce; font-size: 13px; line-height: 1.45; }
+    button { border: 0; border-radius: 8px; padding: 12px 16px; background: #173b30; color: white; font: inherit; font-size: 13px; font-weight: 750; cursor: pointer; }
+    button:hover { background: #265c49; } button:disabled { opacity: .6; cursor: wait; }
+    #result { margin: 16px 0 0; padding: 14px; background: #dce9d6; color: #173b30; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 ui-monospace, SFMono-Regular, monospace; }
+    #result[hidden] { display: none; }
+    .reference-bar { padding: 22px max(24px, calc((100vw - 1200px)/2)); color: #294c3d; background: #e7eddf; display: flex; justify-content: space-between; gap: 15px; font-size: 13px; }
+    .reference-bar strong { color: #173b30; } .reference-bar a { color: #315e44; }
+    @media (max-width: 760px) { .hero { grid-template-columns: 1fr; gap: 30px; padding-top: 32px; } .intro { padding-bottom: 30px; } .reference-bar { flex-direction: column; } }
+  </style>
+</head>
+<body>
+  <header class="intro">
+    <nav class="top"><div class="brand"><span class="mark">W</span> WALLET / API</div><a href="#reference">Explore the reference ↓</a></nav>
+    <div class="hero">
+      <div><h1>Explore the Wallet API</h1><p class="lede">Create accounts, add sample funds, and transfer between them. Explore the API below or run a guided flow to see the balances change.</p><div class="facts"><span>INR only</span><span>Amounts in paise</span><span>Safe retries</span></div></div>
+      <section class="card" aria-labelledby="walkthrough-title"><div class="card-top"><h2 id="walkthrough-title">Try the flow</h2></div><p>This creates two demo accounts and runs requests against this server. No real money is involved.</p>
+        <ul class="steps"><li><span>Create accounts A and B, then deposit 1,000 paise into A.</span></li><li><span>Transfer 300 paise from A to B.</span></li><li><span>Try to transfer 701 paise and see the insufficient-funds refusal.</span></li><li><span>Read both balances: A = 700, B = 300 paise.</span></li></ul>
+        <button id="run" type="button">Run guided flow ↗</button><pre id="result" role="status" aria-live="polite" hidden></pre>
+      </section>
+    </div>
+  </header>
+  <div class="reference-bar" id="reference"><strong>API reference <span aria-hidden="true">↓</span></strong><span>Use “Test Request” to send your own calls · <a href="/openapi.json">OpenAPI JSON</a></span></div>
+  <main id="app"></main>
+  <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.23"></script>
+  <script>
+    if (window.Scalar) Scalar.createApiReference('#app', { url: '/openapi.json', theme: 'default', agent: { disabled: true } });
+    else document.getElementById('app').textContent = 'The interactive reference could not load. You can still view the OpenAPI JSON above.';
+    const button = document.getElementById('run');
+    const result = document.getElementById('result');
+    button.addEventListener('click', async () => {
+      button.disabled = true; result.hidden = false; result.textContent = 'Starting…';
+      const lines = [];
+      const show = line => { lines.push(line); result.textContent = lines.join('\n'); };
+      async function call(path, options = {}) {
+        const response = await fetch(path, options);
+        const body = await response.json();
+        return { status: response.status, body };
+      }
+      const post = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const expect = (response, status) => { if (response.status !== status) throw new Error(`Expected HTTP ${status}, got ${response.status}: ${JSON.stringify(response.body)}`); return response.body; };
+      try {
+        const a = expect(await call('/accounts', post({ currency: 'INR' })), 201);
+        const b = expect(await call('/accounts', post({ currency: 'INR' })), 201);
+        show(`Created A: ${a.account_id}\nCreated B: ${b.account_id}`);
+        expect(await call(`/accounts/${encodeURIComponent(a.account_id)}/deposits`, post({ amount_minor: 1000 })), 201);
+        show('Deposited 1,000 paise into A.');
+        expect(await call('/transfers', post({ from_account_id: a.account_id, to_account_id: b.account_id, amount_minor: 300 })), 201);
+        show('Transferred 300 paise from A to B.');
+        const refusal = expect(await call('/transfers', post({ from_account_id: a.account_id, to_account_id: b.account_id, amount_minor: 701 })), 409);
+        if (refusal.error?.code !== 'insufficient_funds') throw new Error(`Unexpected refusal: ${JSON.stringify(refusal)}`);
+        show('Transfer of 701 refused: insufficient_funds (409).');
+        const finalA = expect(await call(`/accounts/${encodeURIComponent(a.account_id)}`), 200);
+        const finalB = expect(await call(`/accounts/${encodeURIComponent(b.account_id)}`), 200);
+        show(`Balances: A = ${finalA.balance_minor}, B = ${finalB.balance_minor} paise.`);
+        if (finalA.balance_minor !== 700 || finalB.balance_minor !== 300) throw new Error('Balances did not match the expected 700 and 300 paise.');
+      } catch (error) { show(`Flow stopped: ${error.message}`); }
+      finally { button.disabled = false; }
+    });
+  </script>
+</body>
+</html>
