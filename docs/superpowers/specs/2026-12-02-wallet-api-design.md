@@ -2,61 +2,68 @@
 
 ## Scope
 
-The wallet creates accounts, credits deposits, transfers funds, and reads balances. Each account starts at zero and has one immutable currency. The supported currency is INR, so a minor unit is one paisa. Currency conversion is deferred. Deposits credit demo balances, and transfers move equal amounts between two accounts of the same currency.
+The wallet creates accounts, credits deposits, transfers funds, and reads balances. Each account starts at zero and has one immutable currency. The supported currency is INR, so one minor unit is one paisa. Deposits credit sample balances. Transfers move equal amounts between two distinct accounts of the same currency. Currency conversion is deferred.
 
-Persistence is part of the deployment design. The first optional feature after the core is safe retries for deposits and transfers. The concurrent-transfer test is also a stretch.
+D1 provides persistence. Safe retries for deposits and transfers are the first optional feature. The additional test cases cover concurrent submissions, recovery, and reconciliation.
 
-## Money and account identifiers
+## Money and identifiers
 
-All amounts are exact integers in the currency's minor unit. The API uses a maximum of 9,007,199,254,740,991 minor units for amounts and balances, so JSON clients using standard JavaScript numbers can represent them exactly. An amount to move must be positive. A stored balance must be between zero and the maximum, inclusive. Account IDs are opaque, server-generated strings.
+Amounts and balances use integer minor units. The maximum is 2^53−1 (9,007,199,254,740,991). This is the largest integer that stays exact both in JavaScript JSON clients and at the D1 Worker binding, which passes SQLite integers through JavaScript numbers. Require a positive integer for an amount to move. In Python, use `type(amount) is int` so JSON booleans and floats such as `1.0` are rejected. A stored balance is between zero and the maximum, inclusive. Account, deposit, and transfer IDs are opaque and generated per request. [D1 type conversion](https://developers.cloudflare.com/d1/worker-api/#type-conversion)
 
 ## HTTP API
 
 | Method and path | JSON request fields | Success |
 | --- | --- | --- |
-| `POST /accounts` | `currency`, required and set to `INR` | `201` with `account_id`, `currency`, and `balance_minor` set to zero |
-| `POST /accounts/{account_id}/deposits` | `amount_minor` | `200` with `account_id`, `currency`, and the resulting `balance_minor` |
-| `POST /transfers` | `from_account_id`, `to_account_id`, `amount_minor` | `200` with `currency`, `from_balance_minor`, and `to_balance_minor` as of this transfer |
-| `GET /accounts/{account_id}` | No body | `200` with `account_id`, `currency`, and the current `balance_minor` |
+| `POST /accounts` | `currency` set to `INR` | `201` with `account_id`, `currency`, and `balance_minor` set to zero |
+| `POST /accounts/{account_id}/deposits` | `amount_minor` | `201` with `deposit_id`, `account_id`, `currency`, and the resulting `balance_minor` |
+| `POST /transfers` | `from_account_id`, `to_account_id`, `amount_minor` | `201` with `transfer_id`, `currency`, and the resulting `from_balance_minor` |
+| `GET /accounts/{account_id}` | Empty | `200` with `account_id`, `currency`, and the current `balance_minor` |
 
-For example, a balance of `1025` with currency `INR` is ₹10.25. A transfer that spends the full source balance succeeds and brings that balance to zero.
+A client can read the recipient's balance through the account endpoint. An INR balance of `1025` is ₹10.25. A transfer can spend the sender's full balance.
 
-Errors use a JSON envelope with `error.code` for callers and `error.message` for people.
+Write requests require a JSON object with the listed fields. Reject duplicate JSON properties before validating the values. A malformed body, an unsuitable content type, a missing or invalid non-money field, or an unexpected field returns `400 invalid_request`. Missing or invalid `amount_minor` returns `400 invalid_amount`.
 
 | Status | Error codes |
 | --- | --- |
-| `400` | `invalid_request` for malformed requests, `invalid_amount` for invalid amounts, `unsupported_currency` for unsupported account currencies, and `same_account` for self-transfers |
-| `404` | `account_not_found` when a required account is missing |
-| `409` | `insufficient_funds` when a transfer would overdraw the sender and `balance_limit_exceeded` when a credit would exceed the maximum |
-| `500` | `internal_error` for unexpected server failures |
+| `400` | `invalid_request`, `invalid_amount`, `unsupported_currency`, `same_account`, and, with safe retries, `invalid_idempotency_key` |
+| `404` | `not_found` for an unknown route, `account_not_found` for a missing account |
+| `405` | `method_not_allowed` |
+| `409` | `currency_mismatch`, `insufficient_funds`, `balance_limit_exceeded`, and, with safe retries, `idempotency_conflict` |
+| `500` | `internal_error` |
+
+All errors use `error.code` and `error.message` in a JSON envelope. For `account_not_found`, include `error.details.field` with `account_id`, `from_account_id`, or `to_account_id`. Validate the request first. For a new transfer, check the source exists, then the recipient exists, currencies match, the source can cover the transfer, and the recipient can accept the credit. Insufficient funds and the balance limit are conflicts with current account state. The currency check protects the invariant if additional currencies are added later.
 
 ## Application and storage
 
-Flask handles HTTP requests within a Cloudflare Python Worker. Cloudflare D1 provides persistent SQLite-based storage. Local development uses the same Worker and a local D1 database through Wrangler. Local tests use an isolated database.
+Flask handles HTTP requests in a Cloudflare Python Worker. Wrangler runs the same Worker and D1 schema locally. Production reads use the primary D1 database, with read replication disabled, so a balance read after a successful write sees that write or a later committed update. [Flask on Workers](https://developers.cloudflare.com/workers/languages/python/packages/flask/) · [Local D1 development](https://developers.cloudflare.com/d1/best-practices/local-development/) · [D1 read replication](https://developers.cloudflare.com/d1/best-practices/read-replication/#primary-database-instance-vs-read-replicas)
 
-The `accounts` table stores the ID, currency, and integer balance. A database constraint enforces the balance range. The `transfers` table records each completed transfer with the source account, destination account, and amount.
+Accounts hold the materialized balance. Each deposit and transfer writes a durable record with its ID, account IDs, amount, UTC creation time from SQLite, and the balance snapshots needed for receipts. For any account, its stored balance must equal its deposits plus incoming transfers minus outgoing transfers.
 
-A transfer inserts one record. A SQLite trigger validates account existence, currency equality, source funds, and the destination limit. The trigger then debits the source and credits the destination. If a check fails, the database rejects the insert and rolls back the statement. The Worker uses a D1 batch to insert the transfer and read both resulting balances in one transaction. Only a committed batch returns success. Deposits use a guarded balance update and check the account and balance limit in the same batch.
+D1 accepts a fixed batch of SQL statements, so the balance checks run in SQL. A deposit trigger checks the account and credits it. A transfer trigger checks both accounts, debits the sender, and credits the recipient. For a credit, test `balance > max_amount - amount` before adding. An integer and range constraint backs up the checks. The insert, balance updates, and receipt snapshots commit together. A follow-up `SELECT` in the same batch reads the stored receipt after the trigger runs. If a statement fails, D1 rolls back the batch. [D1 transactions](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) · [SQLite RETURNING](https://www.sqlite.org/lang_returning.html#limitations_and_caveats)
 
-The concurrency guarantee belongs to the database transaction. Independent requests can arrive at the same time, and the balance checks execute against the state within each write transaction.
+## Safe retries
 
-If safe retries are implemented, deposits and transfers accept an `Idempotency-Key` header. Store the normalized request and original success result in the same transaction as the balance updates. A matching replay returns that original result. A key reused for different request data returns `409` with `idempotency_conflict`.
+A timeout or dropped connection can hide a committed write. D1 can retry read-only queries, and the Worker leaves write retries to the client. If the optional retry feature ships, a client can safely resend a deposit or transfer with the same `Idempotency-Key` and the same request fields. Use a random UUID as the key. A supplied key must contain 1–255 printable ASCII characters. [D1 retry guidance](https://developers.cloudflare.com/d1/best-practices/retry-queries/#timeouts-aborts-and-idempotent-writes)
 
-[Flask on Cloudflare Workers](https://developers.cloudflare.com/workers/languages/python/packages/flask/) · [D1 batch transactions](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) · [Local D1 development](https://developers.cloudflare.com/d1/best-practices/local-development/)
+Each operation table has a unique nullable key. Insert with `ON CONFLICT(idempotency_key) DO NOTHING`, then read the stored row in the same batch. A matching row returns the same `201` and receipt fields, reconstructed from the durable row using the current response schema, with `Idempotent-Replayed: true`. Compare typed request fields, including the account IDs, so whitespace and JSON field order are irrelevant. A key reuse with a different request returns `409 idempotency_conflict`. Identical writes with distinct keys, or with the header omitted, are independent.
+
+A key is reserved only by a successful write. An insufficient-funds refusal can therefore be retried with the same key after the account is funded. The key and money movement commit together, so there is no separate pending key state or lock expiry to manage. The public demo scopes keys by operation type. A production service would scope them to the authenticated caller and set a retention policy.
 
 ## API reference and playground
 
-Serve the OpenAPI contract at `/openapi.json` and Scalar at `/docs`. Document the request and response schemas, status codes, currency minor units, and error examples. Include a walkthrough that creates two demo accounts, deposits into one, makes a transfer, and reads both balances. Scalar sends try-it requests to the same origin as the docs. The live demo uses its own D1 database for sample balances.
-
-[Scalar API Reference](https://scalar.com/products/api-references/getting-started)
+`GET /` redirects to `/docs`. Serve Scalar at `/docs` and the OpenAPI contract at `/openapi.json`. Include request and error examples and a walkthrough that creates two accounts, deposits funds, makes a transfer, and reads both balances. Requests from the playground use the same origin. The public demo uses its own D1 database and accepts sample deposits without authentication. [Scalar API Reference](https://scalar.com/products/api-references/getting-started)
 
 ## Verification and submission
 
-Provide one documented command that applies local migrations and runs the Worker, and a separate documented test command. Run the required tests through HTTP against the local Worker. Each test creates and funds its own accounts.
+Provide one documented command to migrate and start the local Worker and another to run the HTTP tests against isolated D1 state.
 
-1. Start balances at `1000` and `200`, transfer `300`, and verify success and final balances of `700` and `500`.
-2. Start with the same balances, attempt to transfer `1001`, and verify `409 insufficient_funds` and final balances of `1000` and `200`.
+1. Start at A=1000 and B=200. Transfer 300, expect `201`, and read back A=700 and B=500.
+2. Start with those same initial balances. Attempt 1001, expect `409 insufficient_funds`, and read back A=1000 and B=200.
 
-For the concurrent-transfer test, submit two transfers of `700` from an account funded with `1000` to different recipients. Expect exactly one success, a source balance of `300`, and a combined balance of `1000`. For the retry stretch, check that a replay moves money once and a changed request with the same key is refused.
+Add table-driven validation, exact boundary, and reconciliation coverage. Concurrent submissions check the invariants regardless of execution order. With safe retries implemented, verify replay, conflict, concurrent duplicates, refusal and retry, and rollback of the money movement and key together.
 
-After local verification, provision the demo database, apply its migrations, and deploy the Worker on the configured Cloudflare account. Verify the live API and playground before documenting the live URL. Use the default Workers hostname unless a custom hostname is specified. Publish the repository publicly with the run and test commands, a short example, and one thing to improve. Keep local database state and credentials out of the repository.
+After local verification, provision the demo D1 database and deploy the Worker on the configured Cloudflare account. Verify the live API and playground before documenting the Workers URL. Publish the repository with the run and test commands, examples, design trade-offs, and one improvement. The Wrangler binding UUID is configuration. Keep credentials and local database state out of Git.
+
+## Trade-offs
+
+This is an unauthenticated demo. A production deposit would come from a trusted payment-provider event. D1 uses one writer for this database, which keeps checks and writes in one transaction. Splitting accounts across databases would require explicit coordination for transfers spanning databases. An account history endpoint is a follow-up that can build on the recorded deposits and transfers.

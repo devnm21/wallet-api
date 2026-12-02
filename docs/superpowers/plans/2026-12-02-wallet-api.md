@@ -2,64 +2,26 @@
 
 > For agentic workers, use the executing-plans skill for inline execution or the subagent-driven-development skill when delegation is requested.
 
-**Goal** Build, test, and publish a small wallet with an interactive API reference and a Cloudflare Workers deployment.
+**Goal** Build, test, and publish an INR wallet with an interactive API reference and a Cloudflare Workers deployment.
 
-**Architecture** Flask exposes four JSON endpoints through a Python Worker. D1 enforces the balance invariants and commits each transfer in one transaction. Wrangler runs the same service against local D1 for development and HTTP tests.
+**Architecture** Flask serves the HTTP API inside a Python Worker. D1 triggers enforce the money rules, and every successful deposit or transfer has a durable record. Local tests run the same Worker and migrations against isolated local D1.
 
 **Tech stack** Python 3.12 or later, Flask, uv, Pywrangler, Cloudflare D1, standard-library unittest, OpenAPI, and Scalar.
 
-**Spec** [Wallet API design](../specs/2026-12-02-wallet-api-design.md).
+**Spec** [Wallet API design](../specs/2026-12-02-wallet-api-design.md)
 
-## Global constraints
+## Task 1. Verify the migration and implement the core
 
-- The supported currency is INR, so a minor unit is one paisa.
-- All amounts are exact integers in the currency's minor unit. The API uses a maximum of 9,007,199,254,740,991 minor units for amounts and balances.
-- Each account starts at zero and has one immutable currency.
-- Apply the debit, credit, and transfer record together. Return success after the database commits.
-- Run core tests against an isolated local D1 database through HTTP.
+**Files** pyproject.toml, uv.lock, wrangler.toml, migrations/0001_wallet.sql, src/worker.py, scripts/dev, scripts/test, and tests/test_wallet.py.
 
-## Task 1. Deliver the wallet and its two core tests
-
-**Files** pyproject.toml and uv.lock for dependencies, wrangler.toml for bindings and assets configuration, migrations/0001_wallet.sql for the schema, src/worker.py for Flask routes, scripts/dev for local startup, scripts/test for local test orchestration, and tests/test_wallet.py for HTTP tests.
-
-**Interfaces** The Worker exports the Flask app using the Cloudflare WSGI adapter. The binding is named DB and is accessed through the WSGI request environment. Route fields and statuses are defined in the design. Development and test scripts invoke the same Worker, with the test script supplying a temporary storage directory.
-
-- [ ] Define the four routes with stub responses and add the HTTP tests. Use unittest with urllib.request for JSON requests. Decode JSON error bodies from urllib.error.HTTPError and assert response status alongside the body. Use these two methods with helpers that create and fund two unique INR accounts, submit a transfer, and read current balances.
-
-~~~python
-def test_successful_transfer(self):
-    sender, recipient = self.fund_accounts(1000, 200)
-    status, result = self.transfer(sender, recipient, 300)
-    self.assertEqual(status, 200)
-    self.assertEqual(result, {
-        "currency": "INR", "from_balance_minor": 700, "to_balance_minor": 500,
-    })
-    self.assertEqual(self.balance(sender), 700)
-    self.assertEqual(self.balance(recipient), 500)
-
-def test_refused_transfer(self):
-    sender, recipient = self.fund_accounts(1000, 200)
-    status, result = self.transfer(sender, recipient, 1001)
-    self.assertEqual(status, 409)
-    self.assertEqual(result["error"]["code"], "insufficient_funds")
-    self.assertEqual(self.balance(sender), 1000)
-    self.assertEqual(self.balance(recipient), 200)
-~~~
-
-- [ ] Configure the local Worker with main set to src/worker.py, the python_workers compatibility flag, and a local D1 binding with a fixed local identifier. Declare Flask as an application dependency and workers-py and workers-runtime-sdk as development dependencies. The startup command applies migrations before serving. Both Pywrangler invocations take the same persistence path when the test script supplies one.
+- [ ] Configure wrangler.toml with main set to src/worker.py, the python_workers compatibility flag, D1 binding DB, and a fixed UUID for local development until the real database is provisioned. Enable [observability] with enabled = true. Keep the default asset not-found behavior so API misses reach Flask. Declare Flask as an application dependency and workers-py and workers-runtime-sdk as development dependencies.
+- [ ] Put the schema below in migrations/0001_wallet.sql. Apply it to a temporary local D1 directory before writing routes. This checks that Wrangler can apply multi-statement trigger bodies through its migration loader. Query sqlite_schema and expect both triggers to exist. If loading fails, diagnose the migration path before proceeding.
 
 ~~~sh
-uv run pywrangler d1 migrations apply DB --local
-uv run pywrangler dev
+uv run pywrangler d1 migrations apply DB --local --persist-to "$WALLET_D1_STATE"
+uv run pywrangler d1 execute DB --local --persist-to "$WALLET_D1_STATE" --json \
+  --command "SELECT name FROM sqlite_schema WHERE type = 'trigger' ORDER BY name"
 ~~~
-
-- [ ] Implement scripts/test with a temporary persistence directory and a loopback port. Apply the local migration to that directory, start the Worker with the same path, poll for an HTTP response with a bounded timeout, then run the suite. On exit, stop the Worker and remove the temporary directory. Run ./scripts/test and expect the wallet assertions to fail against the stub responses.
-
-~~~sh
-uv run python -m unittest discover -s tests -v
-~~~
-
-- [ ] Create the migration. Use SQL constraints for bounds and distinct source and destination IDs. Prefix known trigger error messages so the Flask route can recognize them while keeping raw database errors out of HTTP responses.
 
 ~~~sql
 CREATE TABLE accounts (
@@ -70,6 +32,17 @@ CREATE TABLE accounts (
                AND balance_minor BETWEEN 0 AND 9007199254740991)
 );
 
+CREATE TABLE deposits (
+    deposit_id TEXT PRIMARY KEY NOT NULL,
+    account_id TEXT NOT NULL REFERENCES accounts(account_id),
+    amount_minor INTEGER NOT NULL
+        CHECK (typeof(amount_minor) = 'integer'
+               AND amount_minor BETWEEN 1 AND 9007199254740991),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    idempotency_key TEXT UNIQUE,
+    balance_after INTEGER
+);
+
 CREATE TABLE transfers (
     transfer_id TEXT PRIMARY KEY NOT NULL,
     from_account_id TEXT NOT NULL REFERENCES accounts(account_id),
@@ -77,14 +50,37 @@ CREATE TABLE transfers (
     amount_minor INTEGER NOT NULL
         CHECK (typeof(amount_minor) = 'integer'
                AND amount_minor BETWEEN 1 AND 9007199254740991),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    idempotency_key TEXT UNIQUE,
+    from_balance_after INTEGER,
+    to_balance_after INTEGER,
     CHECK (from_account_id <> to_account_id)
 );
 
+CREATE TRIGGER apply_deposit AFTER INSERT ON deposits
+BEGIN
+    SELECT RAISE(ABORT, 'wallet:missing_account')
+    WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE account_id = NEW.account_id);
+
+    SELECT RAISE(ABORT, 'wallet:balance_limit_exceeded')
+    WHERE (SELECT balance_minor FROM accounts WHERE account_id = NEW.account_id)
+        > 9007199254740991 - NEW.amount_minor;
+
+    UPDATE accounts SET balance_minor = balance_minor + NEW.amount_minor
+    WHERE account_id = NEW.account_id;
+
+    UPDATE deposits SET balance_after =
+        (SELECT balance_minor FROM accounts WHERE account_id = NEW.account_id)
+    WHERE deposit_id = NEW.deposit_id;
+END;
+
 CREATE TRIGGER apply_transfer AFTER INSERT ON transfers
 BEGIN
-    SELECT RAISE(ABORT, 'wallet:account_not_found')
-    WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE account_id = NEW.from_account_id)
-       OR NOT EXISTS (SELECT 1 FROM accounts WHERE account_id = NEW.to_account_id);
+    SELECT RAISE(ABORT, 'wallet:missing_source')
+    WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE account_id = NEW.from_account_id);
+
+    SELECT RAISE(ABORT, 'wallet:missing_recipient')
+    WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE account_id = NEW.to_account_id);
 
     SELECT RAISE(ABORT, 'wallet:currency_mismatch')
     WHERE (SELECT currency FROM accounts WHERE account_id = NEW.from_account_id)
@@ -99,55 +95,98 @@ BEGIN
         > 9007199254740991 - NEW.amount_minor;
 
     UPDATE accounts SET balance_minor = balance_minor - NEW.amount_minor
-     WHERE account_id = NEW.from_account_id;
+    WHERE account_id = NEW.from_account_id;
 
     UPDATE accounts SET balance_minor = balance_minor + NEW.amount_minor
-     WHERE account_id = NEW.to_account_id;
+    WHERE account_id = NEW.to_account_id;
+
+    UPDATE transfers SET
+        from_balance_after = (SELECT balance_minor FROM accounts
+                              WHERE account_id = NEW.from_account_id),
+        to_balance_after = (SELECT balance_minor FROM accounts
+                            WHERE account_id = NEW.to_account_id)
+    WHERE transfer_id = NEW.transfer_id;
 END;
 ~~~
 
-- [ ] Implement request parsing, the Flask routes, and error responses. Require a JSON object for writes. Validate required string fields and accept amounts only when type(amount) is int and the amount is within bounds. Generate IDs with uuid.uuid4().hex. For account creation, insert zero and return the created account. For a read, select by ID and return 404 if absent. Use the official Flask Worker example to bind D1 and bridge async database calls with run_sync. [Cloudflare Flask and D1 example](https://github.com/cloudflare/python-workers-examples/tree/main/flask-todo)
+- [ ] Implement scripts/dev to apply the migration and start the Worker with one command. For scripts/test, allocate a temporary D1 persistence directory and a loopback port. Pass the same directory to local migration and dev commands. Poll GET /accounts/00000000000000000000000000000000 until it returns 404 with account_not_found. This exercises both Flask and D1. Allow up to 60 seconds for startup and print the Worker log if readiness fails. On exit, stop the Worker and clean up the isolated directory. Run the suite with the local origin in WALLET_TEST_URL and its persistence directory in WALLET_D1_STATE.
+
+~~~sh
+uv run python -m unittest discover -s tests -v
+~~~
+
+- [ ] Write the two core HTTP tests. Use unittest and urllib.request, and parse non-2xx bodies from HTTPError. Each case starts with fresh accounts within the isolated suite database. Before adding write routes, run the suite against a Worker with the account lookup needed for readiness and confirm the first missing write route fails the suite.
 
 ~~~python
-from pyodide.ffi import run_sync
-from workers import wsgi
+def test_successful_transfer(self):
+    sender, recipient = self.fund_accounts(1000, 200)
+    status, result = self.transfer(sender, recipient, 300)
+    self.assertEqual(status, 201)
+    self.assertTrue(result["transfer_id"])
+    self.assertEqual(result["currency"], "INR")
+    self.assertEqual(result["from_balance_minor"], 700)
+    self.assertNotIn("to_balance_minor", result)
+    self.assertEqual(self.balance(sender), 700)
+    self.assertEqual(self.balance(recipient), 500)
 
-def wallet_db():
-    return request.environ["workers.env"].DB
-
-Default = wsgi.entrypoint(app)
+def test_refused_transfer(self):
+    sender, recipient = self.fund_accounts(1000, 200)
+    status, result = self.transfer(sender, recipient, 1001)
+    self.assertEqual(status, 409)
+    self.assertEqual(result["error"]["code"], "insufficient_funds")
+    self.assertEqual(self.balance(sender), 1000)
+    self.assertEqual(self.balance(recipient), 200)
 ~~~
 
-- [ ] Implement the deposit batch using the statements below in order. Use the updated row for the response. If the update returns zero rows, an empty first result means 404 and an existing account means 409 balance_limit_exceeded. Bind all parameters through the D1 API.
+- [ ] Expose the Flask app with Default = wsgi.entrypoint(app). Access D1 through request.environ["workers.env"].DB and bridge D1 calls with pyodide.ffi.run_sync. Generate IDs with uuid.uuid4().hex and perform I/O inside request handlers because Python Workers snapshot top-level initialization. Serve account creation with 201 and account lookup with 200 or 404. Redirect GET / to /docs. [Flask Worker example](https://github.com/cloudflare/python-workers-examples/tree/main/flask-todo) · [Python Workers snapshots](https://developers.cloudflare.com/workers/languages/python/how-python-workers-work/)
+- [ ] Require request.is_json and decode request.get_data() with json.loads and object_pairs_hook. Reject duplicate keys, nonstandard JSON constants, non-object bodies, and unexpected fields with 400 invalid_request. Check amount values with type(amount) is int and 1 <= amount <= 9007199254740991. Return 400 invalid_amount for a missing or invalid amount. Reject self-transfers before SQL. Register one Flask HTTPException handler for JSON route errors. Use the exception's response to preserve headers such as Allow for 405. [Flask error handlers](https://flask.palletsprojects.com/en/stable/errorhandling/)
+
+~~~python
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+def reject_constant(value):
+    raise ValueError(f"Invalid JSON constant: {value}")
+~~~
+
+- [ ] For deposits and transfers, use a D1 batch containing the operation insert and a receipt lookup in that order. Bind the key as SQL NULL until safe retries are implemented. Use the stored balance snapshot to build the 201 receipt. Keep the follow-up SELECT because SQLite INSERT RETURNING emits values from before AFTER triggers. The transfer response includes the sender's snapshot. [SQLite RETURNING](https://www.sqlite.org/lang_returning.html#limitations_and_caveats)
 
 ~~~sql
-SELECT account_id FROM accounts WHERE account_id = ?;
+INSERT INTO deposits (deposit_id, account_id, amount_minor, idempotency_key)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(idempotency_key) DO NOTHING;
 
-UPDATE accounts
-SET balance_minor = balance_minor + ?1
-WHERE account_id = ?2 AND balance_minor <= 9007199254740991 - ?1
-RETURNING account_id, currency, balance_minor;
+SELECT d.deposit_id, d.account_id, d.amount_minor, d.balance_after, a.currency
+FROM deposits AS d JOIN accounts AS a ON a.account_id = d.account_id
+WHERE d.deposit_id = ?1 OR d.idempotency_key = ?2;
 ~~~
-
-- [ ] Implement the transfer batch using the statements below in order. Reject self-transfers during request validation. Build the success response by indexing the returned rows by account ID. Translate the known trigger errors to the paired status and code from the design. The currency guard is unreachable for supported INR accounts. Treat unexpected errors as 500 with a generic message and log the cause for diagnosis. If D1 reports a missing-account foreign-key constraint before the trigger runs, map it to account_not_found.
 
 ~~~sql
-INSERT INTO transfers (transfer_id, from_account_id, to_account_id, amount_minor)
-VALUES (?, ?, ?, ?);
+INSERT INTO transfers (transfer_id, from_account_id, to_account_id, amount_minor, idempotency_key)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(idempotency_key) DO NOTHING;
 
-SELECT account_id, currency, balance_minor FROM accounts WHERE account_id IN (?, ?);
+SELECT t.transfer_id, t.from_account_id, t.to_account_id, t.amount_minor,
+       t.from_balance_after, a.currency
+FROM transfers AS t JOIN accounts AS a ON a.account_id = t.from_account_id
+WHERE t.transfer_id = ?1 OR t.idempotency_key = ?2;
 ~~~
 
-- [ ] Run ./scripts/test until both tests pass. Smoke-check a missing account, a transfer of the full balance, an invalid or oversized amount, and the restart behavior. Commit the service, migration, commands, tests, and ignore rules for local state.
+- [ ] Extract controlled storage codes with a bounded regex such as (?<![A-Za-z0-9_])wallet:([a-z_]+)\b and a strict whitelist. Map missing_account, missing_source, and missing_recipient to 404 account_not_found with error.details.field set to the respective request field. Map currency_mismatch, insufficient_funds, and balance_limit_exceeded to their 409 codes. If D1 reports a foreign-key violation first, check referenced IDs in one read and report the missing field in source-first order. Log unexpected failures and return 500 internal_error without sending raw database errors to clients.
+- [ ] Run ./scripts/test. Add one table-driven subTest for invalid amounts (0, −1, 1.5, 1.0, numeric string, boolean, null, missing, and 2^53), malformed or duplicate-key JSON, a non-JSON content type, array bodies, missing or unsupported currency, unknown routes, and wrong methods. Check source and recipient misses, including missing recipient with insufficient funds, which returns 404 with field to_account_id. Verify a full-balance transfer ends at zero, a deposit above the cap returns 409, and exact near-cap balances decode as Python integers.
+- [ ] Run the two-way overspend case, high fan-out, and the concurrent balance-cap case in the default suite. Release requests using a bounded threading.Barrier, give each request its own connection, and assert outcomes and final balances after both sets of writes finish. For the 20-way fan-out, start with 1000, send 100 to each empty recipient, and expect ten successes and ten insufficient-funds refusals. For the balance-cap race, send two concurrent credits of 5 to an account at the limit minus 5 and expect one success and one balance-limit refusal. Verify local D1 state survives a Worker restart. Commit the service and tests with a conventional commit.
 
 ## Task 2. Deliver the interactive reference
 
 **Files** public/docs.html, public/openapi.json, and wrangler.toml.
 
-**Interfaces** The assets expose /docs and /openapi.json on the wallet origin. API examples and schemas use the contract implemented in Task 1.
-
-- [ ] Serve public/ as Workers Static Assets. Declare the API paths with OpenAPI 3.1, examples for INR and exact integer minor units, and the shared error schema. Include the status and response examples from the design. Use a relative server URL of /.
-- [ ] Render the spec with Scalar. Pin the reference bundle version when adding the page. Include the create, fund, transfer, and read workflow in the OpenAPI description so it appears with the endpoint reference.
+- [ ] Serve public/ as Workers Static Assets with default not-found handling so unknown API routes reach Flask. Publish OpenAPI 3.1 at /openapi.json, using a relative server URL of /. Include write receipts, JSON errors, and a create, fund, transfer, and check-balances walkthrough. Document retry headers when the feature ships.
+- [ ] Render Scalar at /docs, pin the reference bundle version, and use the same origin for interactive requests.
 
 ~~~html
 <div id="wallet-reference"></div>
@@ -156,15 +195,20 @@ SELECT account_id, currency, balance_minor FROM accounts WHERE account_id IN (?,
 </script>
 ~~~
 
-- [ ] Run ./scripts/dev, verify the OpenAPI JSON loads, and use the browser's interactive client to run the walkthrough and observe the insufficient funds response. Run ./scripts/test again and commit the reference.
+- [ ] Start the Worker with ./scripts/dev. Confirm that / redirects to /docs, the OpenAPI document loads, and a browser user can execute the walkthrough and see an insufficient-funds response. Run ./scripts/test and commit the reference.
 
-## Task 3. Verify and publish
+## Task 3. Add safe retries if time permits
 
-**Files** README.md, .gitignore, and Wrangler deployment configuration.
+**Files** src/worker.py, public/openapi.json, and tests/test_wallet.py.
 
-- [ ] Finish the core and playground before attempting the safe-retry stretch. For safe retries, use a scope keyed by operation and the client-supplied key, with a normalized payload and original response. Insert the key and perform the associated mutation in one D1 transaction. Test that replay after a later balance change still returns the first response and that a changed payload with the same key returns 409. Only document the idempotency header if the feature ships.
-- [ ] Add the concurrency stretch if time permits. From the same balance of 1000, submit two transfers of 700 to different recipients using separate HTTP connections and verify one success, one refusal, and a combined balance of 1000.
-- [ ] Use Wrangler to identify the configured Cloudflare account. Provision a dedicated D1 database for the demo and bind it in the deployment configuration. Apply the same migration used by the local Worker and deploy after tests pass.
+- [ ] Accept an optional Idempotency-Key on deposits and transfers. Validate 1–255 printable ASCII characters and recommend random UUIDs. Pass the validated key to the existing batch. Use the generated attempt ID to distinguish an inserted row from a replay. On a replay, compare the relevant typed account IDs and amount with the stored data. For matching data, return the original 201 receipt from the row using the current schema and add Idempotent-Replayed: true. Otherwise return 409 idempotency_conflict. Failed writes roll back their key; the Worker sends each client write to D1 once.
+- [ ] Add default tests for sequential replay and conflict, concurrent duplicates, and successful retry after a business refusal. Check that replay after another write still returns the original receipt. Confirm the successful request leaves one durable record and that a failed write leaves no key. Publish the documented behavior in the OpenAPI spec.
+
+## Task 4. Verify and publish
+
+**Files** README.md, .gitignore, and wrangler.toml.
+
+- [ ] Verify local tests before deployment. Identify the configured Cloudflare account, provision a dedicated demo D1 database, and set its real UUID in the tracked Wrangler binding. Keep read replication disabled. Keep authentication tokens and local D1 data out of Git.
 
 ~~~sh
 uv run pywrangler whoami
@@ -173,5 +217,6 @@ uv run pywrangler d1 migrations apply DB --remote
 uv run pywrangler deploy
 ~~~
 
-- [ ] Smoke-test all four operations and /docs at the returned Workers URL. Verify both balances after a refused transfer. Document the actual setup and run command, test command, sample requests, live docs link, and one improvement. If safe retries were deferred, describe them as the improvement. Otherwise describe what a per-account transaction history endpoint would add.
-- [ ] Review tracked files and Git history for credentials, local or deployed data, and unrelated code. Publish the approved project as a public Git repository and verify that its README renders and the Workers URL is reachable.
+- [ ] On the returned Workers URL, verify all four operations, the root redirect, the playground, and the refused transfer's JSON body and unaffected balances. Check that the remote trigger failure maps to the same API code as local D1. Use Workers observability to check request CPU time after deployment. Generate timestamps in SQL and use platform metrics for CPU measurement because Worker timers advance on I/O. [Workers timers](https://developers.cloudflare.com/workers/runtime-apis/performance/)
+- [ ] Update the README with the actual run and test commands, examples, live URL, and follow-up improvement. Keep the explanation of sample deposits, 409, atomic SQL checks, response-loss retries, concurrency tests, and the single-writer design. Describe retries as a shipped feature only if implemented.
+- [ ] Check tracked files and history for credentials, data, and unrelated code. Publish the feature branch to the public repository, open the PR against the README-only main branch, and verify the live docs URL.
