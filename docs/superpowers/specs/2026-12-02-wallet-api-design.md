@@ -21,7 +21,7 @@ Amounts and balances use integer minor units. The maximum is 2^53−1 (9,007,199
 
 Transfer receipts omit the recipient's balance. Tests read it through the account endpoint. In this unauthenticated demo, an account ID works as a bearer capability for reading its balance, and a production service would authorize reads by owner. An INR balance of `1025` is ₹10.25. A transfer can spend the sender's full balance.
 
-Write requests require a JSON object with the listed fields. Reject duplicate JSON properties before validating the values. A malformed body, an unsuitable content type, a missing or invalid non-money field, or an unexpected field returns `400 invalid_request`. Missing or invalid `amount_minor` returns `400 invalid_amount`.
+Write requests require a UTF-8 JSON object with the listed fields. Bodies can be at most 16 KiB and nest up to 32 levels. A malformed or overly nested body, an unsuitable content type, duplicate properties, a missing or invalid non-money field, or an unexpected field returns `400 invalid_request`. Missing or invalid `amount_minor` returns `400 invalid_amount`.
 
 | Status | Error codes |
 | --- | --- |
@@ -29,6 +29,7 @@ Write requests require a JSON object with the listed fields. Reject duplicate JS
 | `404` | `not_found` for an unknown route, `account_not_found` for a missing account |
 | `405` | `method_not_allowed` |
 | `409` | `currency_mismatch`, `insufficient_funds`, `balance_limit_exceeded`, and, with safe retries, `idempotency_conflict` |
+| `413` | `payload_too_large` |
 | `500` | `internal_error` |
 
 All errors use `error.code` and `error.message` in a JSON envelope. For `account_not_found`, include `error.details.field` with `account_id`, `from_account_id`, or `to_account_id`. Validate the request first. For a new transfer, check the source exists, then the recipient exists, currencies match, the source can cover the transfer, and the recipient can accept the credit. Insufficient funds and the balance limit are conflicts with current account state. The currency check protects the invariant if additional currencies are added later.

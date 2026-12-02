@@ -24,13 +24,13 @@ logger = logging.getLogger(__name__)
 # The largest integer that stays exact in JavaScript clients and at the D1 binding.
 MAX_AMOUNT = 2**53 - 1
 
-# Request bodies are flat objects. Pyodide's JSON decoder overflows the WebAssembly stack
-# at a few thousand nesting levels and aborts the whole isolate before Python's recursion
-# limit applies, so cap the bracket count before parsing. It bounds the nesting depth.
-MAX_JSON_BRACKETS = 32
+# Bound decoding and nesting before entering Pyodide's recursive JSON parser.
+MAX_JSON_DEPTH = 32
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
 
 ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
+    "payload_too_large": "JSON request bodies must be at most 16 KiB.",
     "invalid_amount": "The amount must be a positive integer within the supported range.",
     "unsupported_currency": "The currency is not supported.",
     "same_account": "Source and recipient must be different accounts.",
@@ -56,7 +56,7 @@ STORAGE_ERRORS = {
 }
 STORAGE_ERROR_PATTERN = re.compile(r"(?<![A-Za-z0-9_])wallet:([a-z_]+)\b")
 
-HTTP_ERROR_CODES = {404: "not_found", 405: "method_not_allowed"}
+HTTP_ERROR_CODES = {404: "not_found", 405: "method_not_allowed", 413: "payload_too_large"}
 
 # A key conflict inserts nothing, so the trigger does not run and the receipt lookup
 # returns the earlier write with that key. An absent key is bound as '' and stored as NULL.
@@ -135,6 +135,31 @@ def _reject_constant(value: str) -> None:
     raise ValueError(f"invalid constant {value}")
 
 
+def _check_json_depth(text: str) -> None:
+    """Count nested containers outside strings without recursing."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise ApiError("invalid_request", 400)
+        elif char in "]}":
+            depth -= 1
+            if depth < 0:
+                raise ApiError("invalid_request", 400)
+
+
 def json_body(fields: tuple[str, ...]) -> dict[str, Any]:
     """Parse a JSON object that has exactly the given fields, all required.
 
@@ -143,11 +168,10 @@ def json_body(fields: tuple[str, ...]) -> dict[str, Any]:
     """
     if not request.is_json:
         raise ApiError("invalid_request", 400)
-    raw = request.get_data()
-    if raw.count(b"[") + raw.count(b"{") > MAX_JSON_BRACKETS:
-        raise ApiError("invalid_request", 400)
     try:
-        data = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+        text = request.get_data(cache=False).decode("utf-8-sig")
+        _check_json_depth(text)
+        data = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
     except ValueError:
         raise ApiError("invalid_request", 400) from None
     if not isinstance(data, dict) or not data.keys() <= set(fields):

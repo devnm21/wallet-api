@@ -3,7 +3,7 @@
   "info": {
     "title": "Wallet API",
     "version": "1.0.0",
-    "description": "A small INR wallet for exploring atomic deposits and transfers. Amounts are integer paise; 100 paise = ₹1. This is an unauthenticated demo using sample funds.\n\n**Safe retries:** Send an `Idempotency-Key` on deposits or transfers. Repeating the same request and key returns the original receipt; changing fields with that key returns `409 idempotency_conflict`. A failed write does not reserve its key."
+    "description": "A small INR wallet for exploring atomic deposits and transfers. Amounts are integer paise; 100 paise = ₹1. This is an unauthenticated demo using sample funds.\n\n**Safe retries:** Send an `Idempotency-Key` on deposits or transfers. Repeating the same request and key returns the original receipt; changing fields with that key returns `409 idempotency_conflict`. A failed write does not reserve its key.\n\nWrite requests use UTF-8 JSON with a maximum body size of 16 KiB and a maximum nesting depth of 32."
   },
   "servers": [
     {
@@ -90,6 +90,9 @@
                 }
               }
             }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
           },
           "500": {
             "description": "Internal error.",
@@ -308,6 +311,9 @@
               }
             }
           },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
           "500": {
             "description": "Internal error.",
             "content": {
@@ -460,6 +466,9 @@
               }
             }
           },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
           "500": {
             "description": "Internal error.",
             "content": {
@@ -603,6 +612,24 @@
                     ]
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "PayloadTooLarge": {
+        "description": "JSON body exceeds 16 KiB.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "payload_too_large",
+                "message": "JSON request bodies must be at most 16 KiB."
               }
             }
           }

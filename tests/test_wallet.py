@@ -230,6 +230,29 @@ class WalletTests(WalletClient):
         self.assert_error(self.transfer(a, a, 1), 400, "same_account")
         self.assertEqual(self.balance(a), 10)
 
+    def test_json_depth_is_limited_before_decoding(self) -> None:
+        account = self.create_account()
+        value = 0
+        for _ in range(31):
+            value = [value]
+        self.assert_error(self.deposit(account, value), 400, "invalid_amount")
+        self.assert_error(self.deposit(account, [value]), 400, "invalid_request")
+        self.assert_error(
+            self.request("/accounts", {"currency": 'quoted" \\' + "[{" * 40}),
+            400,
+            "unsupported_currency",
+        )
+        self.assertEqual(self.deposit(account, 1).status, 201)
+        self.assertEqual(self.balance(account), 1)
+
+    def test_json_body_size_limit(self) -> None:
+        headers = {"Content-Type": "application/json"}
+        body = b'{"currency":"INR"}'.ljust(16 * 1024)
+        self.assertEqual(self.request("/accounts", raw=body, headers=headers).status, 201)
+        self.assert_error(
+            self.request("/accounts", raw=body + b" ", headers=headers), 413, "payload_too_large"
+        )
+
     def test_routes_return_json_errors(self) -> None:
         (a,) = self.fund_accounts(0)
         self.assert_error(self.request("/unknown-wallet-route"), 404, "not_found")
