@@ -1,4 +1,7 @@
 #!/bin/sh
 set -eu
-uv run pywrangler d1 migrations apply DB --local
-exec uv run pywrangler dev "$@"
+cd "$(dirname "$0")/.."
+
+uv sync --locked
+uv run --no-sync pywrangler d1 migrations apply DB --local
+exec uv run --no-sync pywrangler dev "$@"

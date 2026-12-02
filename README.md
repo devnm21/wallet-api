@@ -12,6 +12,8 @@ Install Node.js 22.12 or later with npm and [uv 0.13.4 or later](https://docs.as
 ./scripts/dev
 ```
 
+The script installs the project's locked dependencies and applies local D1 migrations before starting the Worker. Subsequent runs reuse the environment.
+
 Open [the local API playground](http://127.0.0.1:8787/docs) to try the four endpoints. The [local OpenAPI document](http://127.0.0.1:8787/openapi.json) includes request and response schemas.
 
 ```sh
