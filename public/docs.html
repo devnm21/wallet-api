@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f3e8">
+  <title>Wallet API · Live ledger and reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;family=Instrument+Serif:ital@0;1&amp;display=swap" rel="stylesheet">
+  <style>
+    body { margin: 0; }
+    .wallet {
+      --paper: #f7f3e8;
+      --ink: #252620;
+      --muted: #635e51;
+      --hairline: #c9c1b0;
+      --accent: #a12d1e;
+      --credit: #305843;
+      --mono: "IBM Plex Mono", ui-monospace, monospace;
+      --serif: "Instrument Serif", Georgia, serif;
+      color: var(--ink);
+      background: var(--paper);
+      font: 16px/1.55 "DM Sans", sans-serif;
+      border-top: 5px solid var(--accent);
+    }
+    .wallet *, .wallet *::before, .wallet *::after { box-sizing: border-box; }
+    .sheet { width: min(100% - 64px, 1220px); margin-inline: auto; }
+    .masthead, .reference-bar, .ledger-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px 24px;
+    }
+    .masthead { padding-block: 20px; border-bottom: 1px solid var(--ink); }
+    .wallet a { color: inherit; text-underline-offset: 4px; }
+    .wordmark { font: 600 .82rem var(--mono); letter-spacing: .11em; text-transform: uppercase; }
+    .masthead a { font: 500 .8rem var(--mono); }
+    .layout { display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1fr); gap: clamp(28px, 6vw, 100px); padding-block: clamp(40px, 7vw, 100px); align-items: start; }
+    .title { font: 400 clamp(4rem, 8.4vw, 8.7rem)/.83 var(--serif); letter-spacing: -.035em; margin: 0 0 26px; }
+    .title em { display: block; color: var(--accent); font-weight: 400; }
+    .intro p { max-width: 32ch; margin: 0; color: var(--muted); }
+    .rules { margin: 30px 0 0; padding: 12px 0; border-block: 1px solid var(--hairline); }
+    .rules div { display: grid; grid-template-columns: 91px 1fr; gap: 12px; padding-block: 5px; }
+    .rules dt, .reference-bar span { font: 500 .73rem/1.5 var(--mono); }
+    .rules dd { margin: 0; font-size: .88rem; }
+    .ledger { background: #fffaf0; border: 1px solid var(--hairline); box-shadow: 8px 8px 0 #e8dfcd; min-width: 0; }
+    .ledger-heading { padding: 18px 20px; border-bottom: 1px solid var(--ink); }
+    .ledger-heading h2 { margin: 0; font: 400 2rem/1 var(--serif); }
+    .ledger-heading span { font: .73rem var(--mono); color: var(--muted); }
+    .accounts { display: grid; grid-template-columns: 1fr 1fr; background: #efe8d8; border-bottom: 1px solid var(--hairline); }
+    .account { padding: 15px 20px; min-width: 0; }
+    .account + .account { border-left: 1px solid var(--hairline); }
+    .account-label { display: block; font: 500 .74rem var(--mono); }
+    .balance { display: block; font: 400 clamp(2.6rem, 4.5vw, 4.7rem)/1.05 var(--serif); font-variant-numeric: lining-nums; }
+    .panel { padding: 18px 20px; }
+    .wallet-form { display: grid; grid-template-columns: minmax(7rem, 1fr) auto; align-items: end; gap: 12px; }
+    .wallet-form label { display: grid; gap: 5px; font: 500 .75rem/1.4 var(--mono); }
+    .wallet-form input, .wallet-form button { min-height: 44px; border: 1px solid var(--ink); border-radius: 0; }
+    .wallet-form input { width: 100%; padding: 8px 10px; background: var(--paper); color: var(--ink); font: 500 1rem var(--mono); }
+    .wallet-form button { background: var(--ink); color: #fffaf0; font: 700 .9rem "DM Sans", sans-serif; padding: 0 15px; cursor: pointer; }
+    .wallet-form button:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); }
+    .wallet-form :disabled { opacity: .68; cursor: wait; }
+    .wallet :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .status { margin: 12px 0 0; font-size: .84rem; color: var(--muted); }
+    .log { border-top: 1px solid var(--hairline); }
+    .log[hidden] { display: none; }
+    .log summary { cursor: pointer; padding: 12px 20px; font: 500 .78rem var(--mono); }
+    .trace { list-style: none; margin: 0; padding: 0 20px 14px; font: .72rem/1.5 var(--mono); }
+    .trace li { display: grid; grid-template-columns: 3ch minmax(0, 1fr); gap: 12px; border-top: 1px solid var(--hairline); padding-block: 7px; overflow-wrap: anywhere; }
+    .trace strong { color: var(--credit); }
+    .trace .refused { color: var(--accent); }
+    .reference-bar { padding-block: 14px; border-top: 1px solid var(--ink); }
+    .reference-bar h2 { margin: 0; font: 400 1.9rem/1 var(--serif); }
+    @media (max-width: 800px) {
+      .layout { grid-template-columns: 1fr; }
+      .sheet { width: calc(100% - 40px); }
+      .title { font-size: clamp(4rem, 11vw, 6.8rem); }
+    }
+    @media (max-width: 420px) {
+      .sheet { width: calc(100% - 26px); }
+      .panel, .account, .ledger-heading { padding-inline: 13px; }
+      .wallet-form { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="wallet">
+    <div class="sheet">
+      <nav class="masthead" aria-label="Wallet API">
+        <span class="wordmark">Wallet API</span>
+        <a href="#reference">API reference ↓</a>
+      </nav>
+
+      <div class="layout">
+        <div class="intro">
+          <h1 class="title">Follow<em>the money.</em></h1>
+          <p>Move sample funds between two INR accounts and see where every paisa lands.</p>
+          <dl class="rules">
+            <div><dt>Currency</dt><dd>100 paise = ₹1</dd></div>
+            <div><dt>Transfers</dt><dd>Debit and credit commit together</dd></div>
+            <div><dt>Retries</dt><dd>Deposits and transfers support idempotency keys</dd></div>
+          </dl>
+        </div>
+
+        <section class="ledger" aria-labelledby="ledger-title">
+          <div class="ledger-heading"><h2 id="ledger-title">Live ledger</h2><span>Demo funds · INR</span></div>
+          <div class="accounts">
+            <div class="account"><span class="account-label">A / Sender</span><output class="balance" id="sender-balance" aria-label="Sender balance">—</output></div>
+            <div class="account"><span class="account-label">B / Recipient</span><output class="balance" id="recipient-balance" aria-label="Recipient balance">—</output></div>
+          </div>
+          <div class="panel">
+            <form class="wallet-form" id="wallet-form">
+              <label for="amount">Transfer amount (paise)
+                <input id="amount" name="amount" type="number" min="1" max="1000" step="1" value="300" required>
+              </label>
+              <button id="run" type="submit">Run transfer&nbsp; →</button>
+            </form>
+            <p class="status" id="status" role="status">Each run funds A with 1,000 paise and tests an overdraft.</p>
+          </div>
+          <details class="log" id="log" hidden open>
+            <summary>Request log</summary>
+            <ol class="trace" id="trace"></ol>
+          </details>
+        </section>
+      </div>
+
+      <div class="reference-bar" id="reference">
+        <h2>API reference</h2>
+        <span>Send a test request below · <a href="/openapi.json">OpenAPI JSON</a></span>
+      </div>
+    </div>
+  </header>
+
+  <main id="app"></main>
+  <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.23" defer></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      if (window.Scalar) {
+        Scalar.createApiReference('#app', { url: '/openapi.json', theme: 'default', agent: { disabled: true } });
+      } else {
+        document.getElementById('app').textContent = 'Open the OpenAPI JSON above for the endpoint reference.';
+      }
+    });
+
+    const form = document.getElementById('wallet-form');
+    const amountInput = document.getElementById('amount');
+    const run = document.getElementById('run');
+    const status = document.getElementById('status');
+    const log = document.getElementById('log');
+    const trace = document.getElementById('trace');
+    const senderBalance = document.getElementById('sender-balance');
+    const recipientBalance = document.getElementById('recipient-balance');
+    const currencyFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
+
+    function showBalances(sender, recipient) {
+      senderBalance.value = currencyFormat.format(sender / 100);
+      recipientBalance.value = currencyFormat.format(recipient / 100);
+    }
+
+    async function request(label, path, expectedStatus, body, expectedError) {
+      const options = body && {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      };
+      const response = await fetch(path, options);
+      const result = await response.json();
+      const line = document.createElement('li');
+      const code = document.createElement('strong');
+      code.textContent = response.status;
+      if (!response.ok) code.className = 'refused';
+      const message = document.createElement('span');
+      const detail = result.error?.code || result.account_id;
+      message.textContent = detail ? label + ' · ' + detail : label;
+      line.append(code, message);
+      trace.append(line);
+
+      if (response.status !== expectedStatus || (expectedError && result.error?.code !== expectedError)) {
+        throw new Error(label + ' returned an unexpected response.');
+      }
+      return result;
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const amount = amountInput.valueAsNumber;
+      run.disabled = amountInput.disabled = true;
+      status.textContent = 'Creating demo accounts…';
+      trace.replaceChildren();
+      log.hidden = false;
+      log.open = true;
+      senderBalance.value = recipientBalance.value = '—';
+
+      try {
+        const sender = await request('Create A', '/accounts', 201, { currency: 'INR' });
+        const recipient = await request('Create B', '/accounts', 201, { currency: 'INR' });
+        const senderPath = '/accounts/' + encodeURIComponent(sender.account_id);
+        const recipientPath = '/accounts/' + encodeURIComponent(recipient.account_id);
+
+        const deposit = await request('Deposit into A', senderPath + '/deposits', 201, { amount_minor: 1000 });
+        showBalances(deposit.balance_minor, recipient.balance_minor);
+
+        const transfer = { from_account_id: sender.account_id, to_account_id: recipient.account_id, amount_minor: amount };
+        const receipt = await request('Transfer ' + amount + ' paise', '/transfers', 201, transfer);
+        const overdraft = receipt.from_balance_minor + 1;
+        await request('Attempt ' + overdraft + ' paise', '/transfers', 409,
+          { ...transfer, amount_minor: overdraft }, 'insufficient_funds');
+
+        const finalSender = await request('Read A', senderPath, 200);
+        const finalRecipient = await request('Read B', recipientPath, 200);
+        showBalances(finalSender.balance_minor, finalRecipient.balance_minor);
+        if (finalSender.balance_minor !== 1000 - amount || finalRecipient.balance_minor !== amount) {
+          throw new Error('The final balances differ from the expected result.');
+        }
+        status.textContent = 'Transfer settled. The API refused the overdraft with HTTP 409.';
+      } catch (error) {
+        status.textContent = 'Demo stopped. ' + error.message;
+      } finally {
+        run.disabled = amountInput.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
