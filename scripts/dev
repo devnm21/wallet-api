@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/bootstrap.sh
 
 uv sync --locked
 uv run --no-sync pywrangler d1 migrations apply DB --local

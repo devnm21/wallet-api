@@ -6,13 +6,15 @@ A small INR wallet API for Cloudflare Workers and D1. It creates accounts, credi
 
 ## Run locally
 
-Install Node.js 22.12 or later with npm and [uv 0.13.4 or later](https://docs.astral.sh/uv/getting-started/installation/), then run:
+On macOS or Linux, run:
 
 ```sh
 ./scripts/dev
 ```
 
-The script installs the project's locked dependencies and applies local D1 migrations before starting the Worker. Subsequent runs reuse the environment.
+The script checks for Node.js 22.12+ with npm and uv 0.13.4+. If Node.js or npm is missing or outdated, it shows the download and asks before installing a pinned copy in `.wallet-tools/`. It bootstraps uv in the same directory when needed. If curl is missing, it offers the appropriate Homebrew, APT, or DNF install command when available.
+
+For unattended setup, use `WALLET_INSTALL_PREREQS=1 ./scripts/dev` to approve the install steps. Once the tools are ready, the script installs the locked project dependencies, applies local D1 migrations, and starts the Worker. Subsequent runs reuse the tooling and environment.
 
 Open [the local API playground](http://127.0.0.1:8787/docs) to try the four endpoints. The [local OpenAPI document](http://127.0.0.1:8787/openapi.json) includes request and response schemas.
 

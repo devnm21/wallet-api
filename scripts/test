@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
+set -m
 cd "$(dirname "$0")/.."
+. ./scripts/bootstrap.sh
 state=$(mktemp -d)
 log="$state/worker.log"
-port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+port=$(uv run --locked python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
 pid=''
 cleanup() {
-  if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  if [[ -n "$pid" ]]; then
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
   rm -rf "$state"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 export WALLET_D1_STATE="$state" WALLET_TEST_URL="http://127.0.0.1:$port"
 uv run pywrangler d1 migrations apply DB --local --persist-to "$state"
 uv run pywrangler dev --local --ip 127.0.0.1 --port "$port" --persist-to "$state" >"$log" 2>&1 &
