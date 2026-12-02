@@ -1,0 +1,15 @@
+name = "wallet-api"
+main = "src/worker.py"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["python_workers"]
+
+[assets]
+directory = "./public"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "wallet-api-demo"
+database_id = "4ec8778f-d621-4e8c-b7b8-4ab727d3bc07"
+
+[observability]
+enabled = true

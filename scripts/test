@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+state=$(mktemp -d)
+log="$state/worker.log"
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+pid=''
+cleanup() {
+  if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  rm -rf "$state"
+}
+trap cleanup EXIT INT TERM
+export WALLET_D1_STATE="$state" WALLET_TEST_URL="http://127.0.0.1:$port"
+uv run pywrangler d1 migrations apply DB --local --persist-to "$state"
+uv run pywrangler dev --local --ip 127.0.0.1 --port "$port" --persist-to "$state" >"$log" 2>&1 &
+pid=$!
+if ! uv run python -c '
+import json, os, time, urllib.request, urllib.error
+url = os.environ["WALLET_TEST_URL"] + "/accounts/" + "0" * 32
+end = time.monotonic() + 60
+while time.monotonic() < end:
+    try:
+        urllib.request.urlopen(url, timeout=2)
+    except urllib.error.HTTPError as e:
+        try:
+            if e.code == 404 and json.load(e)["error"]["code"] == "account_not_found": break
+        except (ValueError, KeyError): pass
+    except OSError: pass
+    time.sleep(.25)
+else:
+    raise SystemExit("Worker did not become ready within 60 seconds")
+'; then
+  cat "$log"
+  exit 1
+fi
+uv run python -c 'import subprocess, sys; sys.exit(subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"], timeout=600).returncode)'

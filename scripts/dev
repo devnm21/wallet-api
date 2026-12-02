@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+uv run pywrangler d1 migrations apply DB --local
+exec uv run pywrangler dev "$@"

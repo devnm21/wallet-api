@@ -1,0 +1,9 @@
+.venv/
+.wrangler/
+__pycache__/
+*.py[cod]
+.dev.vars*
+.env*
+.venv-workers/
+python_modules/
+pylock.toml
